@@ -56,7 +56,3 @@ npm start
 ```
 
 Then open the application in your browser and connect MetaMask to the local Hardhat network.
-
-## Project Status
-
-**Prototype / Educational Project**
