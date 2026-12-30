@@ -97,6 +97,10 @@
 
                 <div class="grid grid-cols-1 gap-3 font-mono text-xs">
                     <div class="bg-stone-100 p-3.5 rounded-xl border border-stone-200">
+                        <span class="text-slate-500 block text-[10px] uppercase mb-1">Cert ID:</span>
+                        <span id="resCertId" class="text-indigo-700 font-bold break-all"></span>
+                    </div>
+                    <div class="bg-stone-100 p-3.5 rounded-xl border border-stone-200">
                         <span class="text-slate-500 block text-[10px] uppercase mb-1">Artwork Hash:</span>
                         <span id="resHash" class="text-amber-700 break-all"></span>
                     </div>
@@ -142,7 +146,11 @@
             .then(response => response.text())
             .then(data => {
                 document.getElementById('navbar-placeholder').innerHTML = data;
-                checkExistingWalletConnection();
+                if (typeof checkWalletConnection === 'function') {
+                    checkWalletConnection();
+                } else {
+                    checkExistingWalletConnection();
+                }
             })
             .catch(error => console.error('Lỗi khi tải Navbar:', error));
 
@@ -172,14 +180,26 @@
         // 2. Xử lý xem trước ảnh khi chọn File
         function handleFileSelect(event) {
             const file = event.target.files[0];
-            if (file) {
-                const reader = new FileReader();
-                reader.onload = function(e) {
-                    document.getElementById('imagePreview').src = e.target.result;
-                    document.getElementById('previewContainer').classList.remove('hidden');
-                }
-                reader.readAsDataURL(file);
+            if (!file) return;
+
+            const maxSize = 10 * 1024 * 1024;
+            if (!file.type.startsWith('image/')) {
+                alert('Vui lòng chỉ chọn file hình ảnh (PNG, JPG, WEBP, GIF, SVG).');
+                event.target.value = '';
+                return;
             }
+            if (file.size > maxSize) {
+                alert('Kích thước ảnh vượt quá 10MB. Vui lòng chọn file nhỏ hơn.');
+                event.target.value = '';
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                document.getElementById('imagePreview').src = e.target.result;
+                document.getElementById('previewContainer').classList.remove('hidden');
+            };
+            reader.readAsDataURL(file);
         }
 
         function resetMintButton() {
@@ -224,26 +244,27 @@
                 const result = await response.json();
                 console.log("Response data from backend:", result);
 
-                if (response.ok && (result.success || result.hash || result.artworkHash)) {
-                    const hashValue = result.hashSHA256 || result.hash || result.artworkHash || 'N/A';
-                    const uriValue = result.ipfsGatewayUrl || (result.ipfsCid ? `https://gateway.pinata.cloud/ipfs/${result.ipfsCid}` : 'N/A');
-                    
-                    const certIdValue = result.certId || `CERT-${Date.now()}`;
+                if (response.ok && result.success && result.certId && result.hashSHA256 && result.ipfsCid) {
+                    const hashValue = result.hashSHA256;
+                    const ipfsCidValue = result.ipfsCid;
+                    const uriValue = result.ipfsGatewayUrl || `https://gateway.pinata.cloud/ipfs/${ipfsCidValue}`;
+                    const certIdValue = result.certId;
 
+                    document.getElementById('resCertId').innerText = certIdValue;
                     document.getElementById('resHash').innerText = hashValue;
                     document.getElementById('resUri').innerText = uriValue;
 
                     const mintBtn = document.getElementById('mintBtn');
                     if (mintBtn) {
-                        // Gán certId vào attribute data-cert-id của nút mint
                         mintBtn.setAttribute('data-cert-id', certIdValue);
+                        mintBtn.setAttribute('data-ipfs-cid', ipfsCidValue);
                     }
                     
                     resetMintButton();
 
                     document.getElementById('resultBox').classList.remove('hidden');
                 } else {
-                    alert('Upload thất bại: ' + (result.message || 'Lỗi server'));
+                    alert('Upload thất bại: ' + (result.message || result.error || 'Lỗi server'));
                 }
             } catch (error) {
                 console.error('Lỗi khi tải lên:', error);
@@ -254,29 +275,46 @@
             }
         });
 
-        async function mintNFTOnChain() {
+        async function markMintFailedOnServer(certId, rawHash) {
+            if (!certId && !rawHash) return;
+            try {
+                await fetch('/mint/fail', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ certId, imageHash: rawHash })
+                });
+            } catch (err) {
+                console.error('Không thể ghi nhận trạng thái thất bại lên server:', err);
+            }
+        }
 
+        async function mintNFTOnChain() {
             if (!CONTRACT_ADDRESS || !CONTRACT_ABI || CONTRACT_ABI.length === 0) {
-                alert("Chưa tải được ABI/Address của Smart Contract. Vui lòng kiểm tra lại Terminal backend!");
                 await loadContractConfig();
-                return;
+                if (!CONTRACT_ADDRESS || !CONTRACT_ABI || CONTRACT_ABI.length === 0) {
+                    alert("Chưa tải được ABI/Address của Smart Contract. Vui lòng kiểm tra lại Terminal backend!");
+                    return;
+                }
             }
 
             const mintBtn = document.getElementById('mintBtn');
-            
             const certId = mintBtn.getAttribute('data-cert-id') || "";
-            
-            const rawHash = document.getElementById('resHash').innerText.trim();
-            const hashVal = rawHash.startsWith('0x') ? rawHash : '0x' + rawHash;
-            const uriVal = document.getElementById('resUri').innerText.trim();
+            const ipfsCid = mintBtn.getAttribute('data-ipfs-cid') || "";
+            const rawHash = document.getElementById('resHash').innerText.trim().replace(/^0x/i, '');
+            const hashVal = rawHash ? '0x' + rawHash : '';
 
-            if (!certId || !hashVal || !uriVal || hashVal === '0xN/A' || uriVal === 'N/A') {
+            if (!certId || !rawHash || !ipfsCid) {
                 alert("Vui lòng thực hiện bước 1 (Hash & IPFS Upload) trước khi Mint!");
                 return;
             }
 
             if (typeof window.ethereum === 'undefined') {
                 alert("Không tìm thấy ví MetaMask! Vui lòng cài đặt extension MetaMask.");
+                return;
+            }
+
+            if (!window.ethers) {
+                alert("Thư viện Ethers.js chưa được tải. Vui lòng tải lại trang và thử lại.");
                 return;
             }
 
@@ -290,70 +328,50 @@
 
                 mintBtn.innerText = "Confirm transaction in wallet...";
 
-                if (window.ethers) {
-                    let provider, signer;
-                    
-                    if (window.ethers.BrowserProvider) { 
-                        provider = new window.ethers.BrowserProvider(window.ethereum);
-                        signer = await provider.getSigner();
-                    } else { 
-                        provider = new window.ethers.providers.Web3Provider(window.ethereum);
-                        signer = provider.getSigner();
-                    }
-
-                    const contract = new window.ethers.Contract(CONTRACT_ADDRESS, CONTRACT_ABI, signer);
-                    
-                    // GỌI SMART CONTRACT VỚI BIẾN certId
-                    const tx = await contract.registerArtwork(certId, hashVal, uriVal);
-
-                    mintBtn.innerText = "Recording on Blockchain (Pending)...";
-                    const receipt = await tx.wait();
-
-                    try {
-                        const updateDbResponse = await fetch('/mint/confirm', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                certId: certId,
-                                imageHash: hashVal,
-                                ownerAddress: userAddress,
-                                transactionHash: receipt.hash || tx.hash
-                            })
-                        });
-
-                        const dbResult = await updateDbResponse.json();
-                        if (!updateDbResponse.ok || !dbResult.success) {
-                            console.error("Lỗi cập nhật Database:", dbResult.message);
-                        }
-                    } catch (dbError) {
-                        console.error("Không thể kết nối đến server để cập nhật DB:", dbError);
-                    }
-
-                    setMintButtonSuccess();
-                } else {
-                    const response = await fetch('/mint/confirm', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            certId: certId,
-                            hash: hashVal,
-                            tokenURI: uriVal,
-                            walletAddress: userAddress,
-                            transactionHash: "PENDING_BACKEND_MINT"
-                        })
-                    });
-
-                    const result = await response.json();
-                    if (response.ok && result.success) {
-                        setMintButtonSuccess();
-                    } else {
-                        throw new Error(result.message || "Giao dịch mint thất bại từ phía server.");
-                    }
+                let provider, signer;
+                if (window.ethers.BrowserProvider) { 
+                    provider = new window.ethers.BrowserProvider(window.ethereum);
+                    signer = await provider.getSigner();
+                } else { 
+                    provider = new window.ethers.providers.Web3Provider(window.ethereum);
+                    signer = provider.getSigner();
                 }
 
+                const contract = new window.ethers.Contract(CONTRACT_ADDRESS, CONTRACT_ABI, signer);
+                
+                // Truyền ipfsCid (CID thuần) để đồng bộ với Smart Contract & MongoDB
+                const tx = await contract.registerArtwork(certId, hashVal, ipfsCid);
+
+                mintBtn.innerText = "Recording on Blockchain (Pending)...";
+                const receipt = await tx.wait();
+
+                const updateDbResponse = await fetch('/mint/confirm', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        certId: certId,
+                        imageHash: rawHash,
+                        ownerAddress: userAddress,
+                        transactionHash: receipt.hash || tx.hash
+                    })
+                });
+
+                const dbResult = await updateDbResponse.json();
+                if (!updateDbResponse.ok || !dbResult.success) {
+                    throw new Error(dbResult.message || "Giao dịch on-chain đã xong nhưng cập nhật Database thất bại.");
+                }
+
+                setMintButtonSuccess();
             } catch (error) {
                 console.error("Minting Error:", error);
-                alert("Lỗi quá trình Minting: " + (error.reason || error.message || "User denied transaction"));
+                await markMintFailedOnServer(certId, rawHash);
+
+                const isUserRejected = error?.code === 4001 || error?.code === 'ACTION_REJECTED' || error?.info?.error?.code === 4001;
+                if (isUserRejected) {
+                    alert("Bạn đã hủy giao dịch trên MetaMask. Bạn có thể bấm lại bước 1 hoặc thử Mint lại.");
+                } else {
+                    alert("Lỗi quá trình Minting: " + (error.reason || error.shortMessage || error.message || "Giao dịch thất bại"));
+                }
                 resetMintButton();
             }
         }

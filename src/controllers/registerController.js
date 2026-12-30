@@ -1,19 +1,18 @@
 import path from 'path';
 import crypto from 'crypto';
-import fs from 'fs';
-import pinataSDK from '@pinata/sdk';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 
+import pinata from '../config/pinata.js';
 import Artwork from '../models/Artwork.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const pinata = new pinataSDK(
-    process.env.PINATA_API_KEY,
-    process.env.PINATA_SECRET_API_KEY
-);
+function generateCertId() {
+    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    return `CERT-${Date.now()}-${suffix}`;
+}
 
 class RegisterController {
     // [GET] /register -> Trả về giao diện trang Register
@@ -21,83 +20,105 @@ class RegisterController {
         res.sendFile(path.join(__dirname, '../views/register.html'));
     }
 
-    // [POST] /api/register -> Xử lý upload ảnh, băm SHA-256 và push lên IPFS Pinata
-    async processRegisterApi(req, res, next) {
+    // [POST] /register/api -> Xử lý upload ảnh, băm SHA-256 và push lên IPFS Pinata
+    async processRegisterApi(req, res) {
         try {
             if (!req.file) {
-                return res.status(400).json({ error: 'Vui lòng tải lên file ảnh tác phẩm.' });
+                return res.status(400).json({
+                    success: false,
+                    message: 'Vui lòng tải lên file ảnh tác phẩm.'
+                });
             }
 
-            const filePath = req.file.path;
-            const { title, description, artist } = req.body;
+            const title = (req.body.title || '').trim();
+            const description = (req.body.description || '').trim();
+            const artist = (req.body.artist || '').trim() || 'Anonymous';
+
+            if (!title) {
+                return res.status(400).json({
+                    success: false,
+                    message: 'Vui lòng nhập tên tác phẩm (Artwork Title).'
+                });
+            }
 
             const fileBuffer = req.file.buffer;
             const fileName = req.file.originalname;
 
-            // 1. Băm mã SHA-256
+            // 1. Băm mã SHA-256 (chuẩn hóa lowercase không có 0x)
             const hashSHA256 = crypto
                 .createHash('sha256')
                 .update(fileBuffer)
-                .digest('hex');
+                .digest('hex')
+                .toLowerCase();
 
             const existingArtwork = await Artwork.findOne({ imageHash: hashSHA256 });
-            if (existingArtwork) {
-                // Xóa file tạm multer đã lưu
-                if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-
+            if (existingArtwork && existingArtwork.status === 'MINTED') {
                 return res.status(400).json({
                     success: false,
-                    message: 'Tác phẩm này (Hash SHA-256) đã từng được đăng ký trên hệ thống!'
+                    message: 'Tác phẩm này (Hash SHA-256) đã được đăng ký và mint trên hệ thống!'
                 });
             }
 
-            // 2. Upload file lên Pinata IPFS
-            const stream = Readable.from(fileBuffer);
-            stream.path = fileName;
+            // 2. Upload file lên Pinata IPFS (tái sử dụng CID nếu bản ghi PENDING/FAILED trước đó đã upload)
+            let ipfsCid = existingArtwork?.ipfsCid;
+            if (!ipfsCid) {
+                const stream = Readable.from(fileBuffer);
+                stream.path = fileName;
 
-            const options = {
-                pinataMetadata: { name: `ArtChain_${Date.now()}_${fileName}` },
-                pinataOptions: { cidVersion: 0 }
-            };
+                const options = {
+                    pinataMetadata: { name: `ArtChain_${Date.now()}_${fileName}` },
+                    pinataOptions: { cidVersion: 0 }
+                };
 
-            const pinataResult = await pinata.pinFileToIPFS(stream, options);
+                const pinataResult = await pinata.pinFileToIPFS(stream, options);
+                ipfsCid = pinataResult.IpfsHash;
+            }
 
-            const certId = 'CERT-' + Date.now(); 
+            const ipfsGatewayUrl = `https://gateway.pinata.cloud/ipfs/${ipfsCid}`;
+            const certId = existingArtwork?.certId || generateCertId();
 
-            const newArtwork = new Artwork({
-                certId: certId,
-                title: title || 'Untitled Artwork',
-                description: description || '',
-                artist: artist || 'Anonymous',
-                imageUrl: `https://gateway.pinata.cloud/ipfs/${pinataResult.IpfsHash}`,
-                ipfsCid: pinataResult.IpfsHash,
-                imageHash: hashSHA256,
-                status: 'PENDING' 
-            });
-
-            await newArtwork.save();
+            if (existingArtwork) {
+                // Cập nhật lại bản ghi PENDING/FAILED để người dùng có thể mint lại sau khi hủy/lỗi MetaMask
+                existingArtwork.certId = certId;
+                existingArtwork.title = title;
+                existingArtwork.description = description;
+                existingArtwork.artist = artist;
+                existingArtwork.ipfsCid = ipfsCid;
+                existingArtwork.imageUrl = ipfsGatewayUrl;
+                existingArtwork.status = 'PENDING';
+                existingArtwork.ownerAddress = undefined;
+                existingArtwork.transactionHash = null;
+                await existingArtwork.save();
+            } else {
+                const newArtwork = new Artwork({
+                    certId,
+                    title,
+                    description,
+                    artist,
+                    imageUrl: ipfsGatewayUrl,
+                    ipfsCid,
+                    imageHash: hashSHA256,
+                    status: 'PENDING'
+                });
+                await newArtwork.save();
+            }
 
             // 3. Trả về JSON cho Frontend
-            res.json({
+            return res.json({
                 success: true,
-                certId: certId,
+                certId,
                 hashSHA256,
-                ipfsCid: pinataResult.IpfsHash,
-                ipfsGatewayUrl: `https://gateway.pinata.cloud/ipfs/${pinataResult.IpfsHash}`
+                ipfsCid,
+                ipfsGatewayUrl
             });
         } catch (error) {
             console.error('Lỗi chi tiết tại registerController:', error);
-
-            // Xóa file tạm nếu xảy ra lỗi trong quá trình xử lý
-            if (req.file && fs.existsSync(req.file.path)) {
-                fs.unlinkSync(req.file.path);
-            }
 
             return res.status(500).json({
                 success: false,
                 message: 'Lỗi Server: ' + error.message
             });
-        }   
+        }
     }
 }
 
