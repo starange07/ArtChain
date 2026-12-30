@@ -1,11 +1,10 @@
 import express from 'express';
-import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import 'dotenv/config';
-import pinataSDK from '@pinata/sdk';
 
 import db from './src/config/db/index.js';
+import pinata from './src/config/pinata.js';
 import route from './src/routes/index.js';
 
 // Cấu hình __dirname cho ESM
@@ -32,12 +31,10 @@ app.use('/views', express.static(path.join(__dirname, 'src/views')));
 route(app);
 
 // Check pinata connection
-const pinata = new pinataSDK(process.env.PINATA_API_KEY, process.env.PINATA_SECRET_API_KEY);
-
-pinata.testAuthentication().then((result) => {
+pinata.testAuthentication().then(() => {
     console.log("Pinata successfully connected!");
 }).catch((err) => {
-    console.log("Pinata connection failed:", err);
+    console.log("Pinata connection failed:", err.message);
 });
 
 // Khởi chạy Server

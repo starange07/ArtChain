@@ -14,6 +14,8 @@ const ArtworkSchema = new Schema(
     // Lưu trữ IPFS & Hash
     imageUrl: { type: String, required: true },                 // Link IPFS Gateway (để hiển thị)
     ipfsCid: { type: String, required: true },                  // Mã CID trên Pinata
+    metadataCid: { type: String, default: null },               // CID của file metadata JSON trên Pinata
+    metadataHash: { type: String, default: null },              // SHA-256 của file metadata, khớp với bản ghi on-chain
     imageHash: { type: String, required: true, unique: true },   // SHA-256 Hash (bytes32 hex string)
 
     // Trạng thái On-Chain
@@ -25,6 +27,9 @@ const ArtworkSchema = new Schema(
     ownerAddress: { type: String, required: false},               // Địa chỉ ví người sở hữu (Cập nhật sau khi Mint)
     transactionHash: { type: String, default: null },            // TxHash trên Blockchain (Cập nhật sau khi Mint)
     
+    // Bản băm của token giữ quyền sửa bản ghi khi chưa mint, không trả về trong truy vấn thường
+    registrationTokenHash: { type: String, select: false },
+
     slug: { type: String, slug: "title", unique: true }
   },
   { timestamps: true }

@@ -1,17 +1,52 @@
 import path from 'path';
 import crypto from 'crypto';
-import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 
 import pinata from '../config/pinata.js';
+import { getRecordByHash } from '../config/contract.js';
 import Artwork from '../models/Artwork.js';
+import { sendErrorResponse } from '../middleware/errorResponse.js';
+import {
+    buildMetadataJson,
+    createRegistrationToken,
+    isRegistrationToken,
+    matchesRecord,
+    sha256Hex,
+    syncMintedFromChain
+} from '../services/artworkService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Trong thời gian này, chỉ trình duyệt đã đăng ký mới được sửa bản ghi chưa mint.
+// Hết thời gian, người có file gốc được đăng ký lại, để mất token không làm kẹt tác phẩm.
+const RESERVATION_MS = 30 * 60 * 1000;
+
+const MONGO_DUPLICATE_KEY = 11000;
+
 function generateCertId() {
     const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
     return `CERT-${Date.now()}-${suffix}`;
+}
+
+function isReserved(artwork) {
+    return artwork.status !== 'MINTED'
+        && Boolean(artwork.registrationTokenHash)
+        && Date.now() - artwork.updatedAt.getTime() < RESERVATION_MS;
+}
+
+function sendAlreadyRegistered(res, certId) {
+    return res.status(409).json({
+        success: false,
+        message: `This artwork is already recorded on the blockchain with CertID ${certId}.`
+    });
+}
+
+function sendReserved(res) {
+    return res.status(409).json({
+        success: false,
+        message: 'This artwork is being registered in another browser. Please try again in 30 minutes.'
+    });
 }
 
 class RegisterController {
@@ -20,104 +55,95 @@ class RegisterController {
         res.sendFile(path.join(__dirname, '../views/register.html'));
     }
 
-    // [POST] /register/api -> Xử lý upload ảnh, băm SHA-256 và push lên IPFS Pinata
+    // [POST] /register/api -> Băm SHA-256, đưa ảnh và metadata lên IPFS, lưu bản ghi PENDING
     async processRegisterApi(req, res) {
         try {
             if (!req.file) {
                 return res.status(400).json({
                     success: false,
-                    message: 'Vui lòng tải lên file ảnh tác phẩm.'
+                    message: 'Please upload an artwork image.'
                 });
             }
 
-            const title = (req.body.title || '').trim();
-            const description = (req.body.description || '').trim();
-            const artist = (req.body.artist || '').trim() || 'Anonymous';
+            const title = String(req.body.title || '').trim();
+            const description = String(req.body.description || '').trim();
+            const artist = String(req.body.artist || '').trim() || 'Anonymous';
 
             if (!title) {
                 return res.status(400).json({
                     success: false,
-                    message: 'Vui lòng nhập tên tác phẩm (Artwork Title).'
+                    message: 'Please enter an artwork title.'
                 });
             }
 
-            const fileBuffer = req.file.buffer;
-            const fileName = req.file.originalname;
+            // 1. Băm SHA-256 (lowercase, không có 0x) và kiểm tra đã đăng ký on-chain chưa
+            const imageHash = sha256Hex(req.file.buffer);
+            const existing = await Artwork.findOne({ imageHash }).select('+registrationTokenHash');
+            const record = await getRecordByHash(imageHash);
 
-            // 1. Băm mã SHA-256 (chuẩn hóa lowercase không có 0x)
-            const hashSHA256 = crypto
-                .createHash('sha256')
-                .update(fileBuffer)
-                .digest('hex')
-                .toLowerCase();
-
-            const existingArtwork = await Artwork.findOne({ imageHash: hashSHA256 });
-            if (existingArtwork && existingArtwork.status === 'MINTED') {
-                return res.status(400).json({
-                    success: false,
-                    message: 'Tác phẩm này (Hash SHA-256) đã được đăng ký và mint trên hệ thống!'
-                });
+            if (record) {
+                if (existing && matchesRecord(existing, record)) {
+                    await syncMintedFromChain(existing, record);
+                }
+                return sendAlreadyRegistered(res, record.certId);
             }
 
-            // 2. Upload file lên Pinata IPFS (tái sử dụng CID nếu bản ghi PENDING/FAILED trước đó đã upload)
-            let ipfsCid = existingArtwork?.ipfsCid;
-            if (!ipfsCid) {
-                const stream = Readable.from(fileBuffer);
-                stream.path = fileName;
-
-                const options = {
-                    pinataMetadata: { name: `ArtChain_${Date.now()}_${fileName}` },
-                    pinataOptions: { cidVersion: 0 }
-                };
-
-                const pinataResult = await pinata.pinFileToIPFS(stream, options);
-                ipfsCid = pinataResult.IpfsHash;
+            const sentToken = req.body.registrationToken;
+            const ownsExisting = Boolean(existing) && isRegistrationToken(existing, sentToken);
+            if (existing && !ownsExisting && isReserved(existing)) {
+                return sendReserved(res);
             }
 
-            const ipfsGatewayUrl = `https://gateway.pinata.cloud/ipfs/${ipfsCid}`;
-            const certId = existingArtwork?.certId || generateCertId();
+            // 2. Upload lên IPFS, dùng lại CID đã có nếu nội dung không đổi
+            const artwork = existing || new Artwork({ certId: generateCertId(), imageHash });
+            const ipfsCid = artwork.ipfsCid
+                || await pinata.pinFile(req.file.buffer, req.file.originalname, req.file.mimetype);
 
-            if (existingArtwork) {
-                // Cập nhật lại bản ghi PENDING/FAILED để người dùng có thể mint lại sau khi hủy/lỗi MetaMask
-                existingArtwork.certId = certId;
-                existingArtwork.title = title;
-                existingArtwork.description = description;
-                existingArtwork.artist = artist;
-                existingArtwork.ipfsCid = ipfsCid;
-                existingArtwork.imageUrl = ipfsGatewayUrl;
-                existingArtwork.status = 'PENDING';
-                existingArtwork.ownerAddress = undefined;
-                existingArtwork.transactionHash = null;
-                await existingArtwork.save();
-            } else {
-                const newArtwork = new Artwork({
-                    certId,
-                    title,
-                    description,
-                    artist,
-                    imageUrl: ipfsGatewayUrl,
-                    ipfsCid,
-                    imageHash: hashSHA256,
-                    status: 'PENDING'
-                });
-                await newArtwork.save();
-            }
+            const metadataJson = buildMetadataJson({
+                title, description, artist, ipfsCid, certId: artwork.certId, imageHash
+            });
+            const metadataHash = sha256Hex(metadataJson);
+            const metadataCid = artwork.metadataHash === metadataHash
+                ? artwork.metadataCid
+                : await pinata.pinFile(
+                    Buffer.from(metadataJson),
+                    `${artwork.certId}_metadata.json`,
+                    'application/json'
+                );
 
-            // 3. Trả về JSON cho Frontend
+            // 3. Lưu bản ghi PENDING, để người dùng có thể mint lại sau khi hủy hoặc lỗi MetaMask
+            const registrationToken = ownsExisting ? sentToken : createRegistrationToken();
+            artwork.set({
+                title,
+                description,
+                artist,
+                ipfsCid,
+                imageUrl: pinata.gatewayUrl(ipfsCid),
+                metadataCid,
+                metadataHash,
+                status: 'PENDING',
+                ownerAddress: undefined,
+                transactionHash: null,
+                registrationTokenHash: sha256Hex(registrationToken)
+            });
+            await artwork.save();
+
+            // 4. Trả về JSON cho Frontend
             return res.json({
                 success: true,
-                certId,
-                hashSHA256,
+                certId: artwork.certId,
+                hashSHA256: imageHash,
                 ipfsCid,
-                ipfsGatewayUrl
+                ipfsGatewayUrl: artwork.imageUrl,
+                metadataHash,
+                metadataCid,
+                metadataUrl: pinata.gatewayUrl(metadataCid),
+                registrationToken
             });
         } catch (error) {
-            console.error('Lỗi chi tiết tại registerController:', error);
-
-            return res.status(500).json({
-                success: false,
-                message: 'Lỗi Server: ' + error.message
-            });
+            // Hai người gửi cùng một ảnh cùng lúc: người lưu trước giữ quyền đăng ký
+            if (error.code === MONGO_DUPLICATE_KEY) return sendReserved(res);
+            return sendErrorResponse(res, error, 'RegisterController.processRegisterApi');
         }
     }
 }

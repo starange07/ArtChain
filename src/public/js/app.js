@@ -10,14 +10,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (window.ethereum) {
         window.ethereum.on('accountsChanged', handleAccountsChanged);
-        window.ethereum.on('chainChanged', () => window.location.reload());
     }
 });
 
 
 async function connectWallet() {
     if (typeof window.ethereum === 'undefined') {
-        alert('MetaMask chưa được cài đặt! Vui lòng cài đặt tiện ích MetaMask trên trình duyệt của bạn.');
+        alert('MetaMask is not installed. Please install the MetaMask browser extension.');
         window.open('https://metamask.io/download/', '_blank');
         return;
     }
@@ -32,10 +31,10 @@ async function connectWallet() {
         }
     } catch (error) {
         if (error.code === 4001) {
-            console.log('Người dùng đã từ chối yêu cầu kết nối.');
+            console.log('The user rejected the connection request.');
         } else {
-            console.error('Lỗi kết nối MetaMask:', error);
-            alert('Có lỗi xảy ra khi kết nối MetaMask!');
+            console.error('MetaMask connection error:', error);
+            alert('Could not connect to MetaMask. Please try again.');
         }
     }
 }
@@ -50,7 +49,7 @@ async function checkWalletConnection() {
                 handleAccountsChanged(accounts);
             }
         } catch (error) {
-            console.error('Lỗi khi kiểm tra trạng thái ví:', error);
+            console.error('Failed to check wallet status:', error);
         }
     }
 }

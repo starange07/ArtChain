@@ -1,6 +1,8 @@
 import multer from 'multer';
+import { detectImageType } from './imageType.js';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+const INVALID_TYPE_MESSAGE = 'Unsupported file type. Please upload an image (PNG, JPG, WEBP, GIF, SVG).';
 const ALLOWED_MIME_TYPES = new Set([
     'image/jpeg',
     'image/jpg',
@@ -15,7 +17,7 @@ const upload = multer({
     limits: { fileSize: MAX_FILE_SIZE },
     fileFilter: (req, file, cb) => {
         if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
-            const err = new Error('Định dạng file không hợp lệ. Chỉ chấp nhận ảnh (PNG, JPG, WEBP, GIF, SVG).');
+            const err = new Error(INVALID_TYPE_MESSAGE);
             err.code = 'INVALID_FILE_TYPE';
             return cb(err, false);
         }
@@ -30,18 +32,26 @@ export function uploadSingleArtwork(fieldName = 'artwork') {
     const middleware = upload.single(fieldName);
     return (req, res, next) => {
         middleware(req, res, (err) => {
-            if (!err) return next();
+            if (!err) {
+                // Loại file do trình duyệt khai báo có thể sai, nên xác định lại từ nội dung
+                if (req.file) {
+                    const type = detectImageType(req.file.buffer);
+                    if (!type) return res.status(400).json({ success: false, message: INVALID_TYPE_MESSAGE });
+                    req.file.mimetype = type;
+                }
+                return next();
+            }
 
             if (err.code === 'LIMIT_FILE_SIZE') {
                 return res.status(400).json({
                     success: false,
-                    message: 'Kích thước file vượt quá giới hạn cho phép (tối đa 10MB).'
+                    message: 'The file is too large. The maximum size is 10MB.'
                 });
             }
 
             return res.status(400).json({
                 success: false,
-                message: err.message || 'Lỗi tải file lên.'
+                message: err.message || 'File upload failed.'
             });
         });
     };

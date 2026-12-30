@@ -2,21 +2,24 @@
   "name": "artchain",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "server.js",
   "scripts": {
     "start": "nodemon server.js",
     "dev": "nodemon --inspect server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "hardhat test",
+    "node": "hardhat node",
+    "deploy": "hardhat run scripts/deploy.js --network localhost",
+    "node:reset": "node scripts/resetNode.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "module",
   "dependencies": {
-    "@pinata/sdk": "^2.1.0",
-    "cors": "^2.8.6",
     "dotenv": "^17.4.2",
+    "ethers": "^6.18.0",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.6",
     "mongoose": "^9.9.4",
     "mongoose-slug-updater": "^3.3.0",
     "multer": "^2.3.0"

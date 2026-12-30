@@ -6,3 +6,4 @@ types/
 .agents/
 .claude/
 deployments/
+.hardhat-node/

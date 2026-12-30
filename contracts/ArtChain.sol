@@ -10,7 +10,9 @@ contract ArtChain{
     struct Artwork {
         string certId;        // Mã định danh chứng nhận 
         bytes32 hashSHA256;   // 
-        string ipfsCid;       // Content Identifier trên IPFS
+        string ipfsCid;       // Content Identifier của ảnh trên IPFS
+        bytes32 metadataHash; // SHA-256 của file metadata (tên, tác giả, mô tả)
+        string metadataCid;   // Content Identifier của file metadata trên IPFS
         address owner;        // Địa chỉ ví người tạo / sở hữu tác phẩm
         uint256 timestamp;    // Thời gian đăng ký lên Blockchain
         bool isRegistered;    // Trạng thái tồn tại
@@ -27,6 +29,8 @@ contract ArtChain{
         string certId,
         bytes32 indexed hashSHA256,
         string ipfsCid,
+        bytes32 metadataHash,
+        string metadataCid,
         address indexed owner,
         uint256 timestamp
     );
@@ -44,11 +48,15 @@ contract ArtChain{
     function registerArtwork(
         string memory certId,
         bytes32 hashSHA256,
-        string memory ipfsCid
+        string memory ipfsCid,
+        bytes32 metadataHash,
+        string memory metadataCid
     ) external notRegistered(hashSHA256) {
         require(bytes(certId).length > 0, "Cert ID empty");
         require(hashSHA256 != bytes32(0), "SHA-256 empty");
         require(bytes(ipfsCid).length > 0, "IPFS CID empty");
+        require(metadataHash != bytes32(0), "Metadata hash empty");
+        require(bytes(metadataCid).length > 0, "Metadata CID empty");
         
         // CHỐNG GHI ĐÈ CERT ID: Kiểm tra certId chưa từng được gán cho hash nào
         require(_certIdToHash[certId] == bytes32(0), "Cert ID already exists");
@@ -57,6 +65,8 @@ contract ArtChain{
             certId: certId,
             hashSHA256: hashSHA256,
             ipfsCid: ipfsCid,
+            metadataHash: metadataHash,
+            metadataCid: metadataCid,
             owner: msg.sender,
             timestamp: block.timestamp,
             isRegistered: true
@@ -64,7 +74,15 @@ contract ArtChain{
 
         _certIdToHash[certId] = hashSHA256;
 
-        emit ArtworkRegistered(certId, hashSHA256, ipfsCid, msg.sender, block.timestamp);
+        emit ArtworkRegistered(
+            certId,
+            hashSHA256,
+            ipfsCid,
+            metadataHash,
+            metadataCid,
+            msg.sender,
+            block.timestamp
+        );
     }
 
     /**

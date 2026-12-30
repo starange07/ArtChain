@@ -1,7 +1,7 @@
 import path from 'path';
-import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'url';
 
+import { getChainId, getContractInfo, RPC_URL } from '../config/contract.js';
 import registerRoute from './register.js';
 import mintRoute from './mint.js';
 import verifyRoute from './verify.js';
@@ -21,19 +21,11 @@ function route(app) {
 
     app.get('/api/contract-info', async (req, res) => {
         try {
-            const deployPath = path.resolve(__dirname, '../../deployments/localhost/ArtChain.json');
-            const artifactPath = path.resolve(__dirname, '../../artifacts/contracts/ArtChain.sol/ArtChain.json');
-            
-            const deployData = JSON.parse(await readFile(deployPath, 'utf-8'));
-            const artifactData = JSON.parse(await readFile(artifactPath, 'utf-8'));
-            
-            res.json({ 
-                address: deployData.address,
-                abi: artifactData.abi 
-            });
+            const [contract, chainId] = await Promise.all([getContractInfo(), getChainId()]);
+            res.json({ ...contract, chainId, rpcUrl: RPC_URL });
         } catch (err) {
             console.error("Không thể đọc contract info:", err);
-            res.status(500).json({ error: "Lỗi cấu hình contract" });
+            res.status(500).json({ error: "Contract configuration error" });
         }
     });
 

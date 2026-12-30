@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -111,18 +111,8 @@
         <p>© 2026 ArtChain</p>
     </footer>
 
-    <script>
-        fetch('/views/partials/layout.html')
-            .then(res => res.text())
-            .then(data => {
-                document.getElementById('navbar-placeholder').innerHTML = data;
-                if (typeof checkWalletConnection === 'function') {
-                    checkWalletConnection();
-                }
-            })
-            .catch(err => console.error("Lỗi khi tải Navbar:", err));
-    </script>
     <script src="/js/app.js"></script>
+    <script src="/js/navbar.js"></script>
 
 </body>
 </html>
